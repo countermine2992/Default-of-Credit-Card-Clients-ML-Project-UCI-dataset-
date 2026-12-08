@@ -1,0 +1,55 @@
+---
+title: "Predicting Credit Card Default using Classification Models
+author: "Ricardo Nonis"
+date: "2026-12-06"
+output: pdf_document
+      number_sections: true
+      fig.cap: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE)
+```
+
+# Introduction
+
+In this study, I will utilise machine learning algorithms to identify the key factors behind the likelihood of credit card default, exploring the mathematical aspects behind the methods used. 
+
+In particular, I will use Logistic Regression, LDA, Random Forest, and explore Neural Networks via Keras library
+
+Analysis done in R, using packages tidyverse, MASS, randomForest and keras3.
+
+https://github.com/countermine2992/Default-of-Credit-Card-Clients-ML-Project-UCI-dataset-/tree/main
+
+# Data
+
+Source: 30,000 observations of credit card clients of a Taiwanese bank from April-September 2005, donated to UCI by I-Cheng Yeh (2016), from Yeh and Lien(2009), CC by 4.0. I used a CSV copy from Kaggle, and checked it matches the UCI file.
+
+Variables:
+
+
+knitr
+
+# EDA
+
+# Methods
+
+## Logistic regression
+## Linear Discriminant Analysis
+## Random Forest
+## Neural Networks
+
+# Results
+
+# Analysis of results and limitations
+
+# Conclusion
+
+# References
+
+
+Yeh, I.-C. (2016). Default of Credit Card Clients [Dataset]. UCI Machine Learning Repository. https://archive.ics.uci.edu/dataset/350/default+of+credit+card+clients
+
+Kaggle CSV dataset:
+https://www.kaggle.com/datasets/uciml/default-of-credit-card-clients-dataset?resource=download
+
