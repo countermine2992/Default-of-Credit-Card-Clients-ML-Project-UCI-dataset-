@@ -30,6 +30,8 @@ n.rows.exp <- 30000 #expected number of rows in the data-set
 n.cols.exp <- 25 #expected number of columns in the data-set
 age_range = c(18, 100)
 sd_limit <- 3
+seed <- 2000 #random seed, so the split and results can be reproduced
+train_frac <- 0.7 #fraction of athletes used in the training data to fit models. Rest is used to test
 
 ####################################################################
 ### 1. DATA VALIDATION
@@ -135,7 +137,7 @@ rate_pay1 <- dat %>%
   summarise(n = n(), default_rate = round(mean(default == "yes"), 3))
 print(rate_pay1)
 ggplot(rate_pay1, aes(factor(pay_1), default_rate)) +
-  geom_col(fill = "steelblue") + 
+  geom_col(fill = "blue") + 
   geom_hline(yintercept = mean(dat$default =="yes"), linetype = 2) +
   labs(x = "Repayment status, most recent month (pay_1)", y = "Default rate",
        caption = "Note: Dashed line = overall default rate")
@@ -176,7 +178,7 @@ cat("\n---Skewness after signed log---\n")
 print(round(sapply(dat[money], function(x) skew(slog(x))), 2))
 
 ggplot(dat, aes(bill_amt1)) +
-  geom_histogram(bins = 60, fill = "grey40") +
+  geom_histogram(bins = 60, fill = "grey") +
   labs(x = "Most recent bill (NT$)", y = "Customers")
 
 #Correlation between the six bill amounts
@@ -198,4 +200,91 @@ print(round(bill_cor, 2))
 ###########################################################
 # 3: Train/test split
 ###########################################################
-#Aim:
+#Aim: Split the data into training (70%) and test (30%) sets, using hold-out CV
+
+set.seed(seed)
+idx_yes <- which(dat$default== "yes") 
+idx_no <- which(dat$default== "no") 
+train_idx <- c(sample(idx_yes, round(train_frac * length(idx_yes))), #take 70% of defaulters
+               sample(idx_no, round(train_frac * length(idx_no)))) #take 70% of non-defaulters
+
+train <- dat[train_idx, ] #training set
+test <- dat[-train_idx, ] #test set
+
+cat("\n---Split sizes---\n")
+cat("Training rows:", nrow(train), "Test rows:", nrow(test), "\n")
+cat("\n--- Default rate in each set---\n")
+print(round(c(train = mean(train$default =="yes"),
+            test = mean(test$default =="yes")), 3))
+stopifnot(nrow(train) +nrow(test) == nrow(dat),
+          !anyDuplicated (train_idx))
+
+#baseline on the test set. model should beat this to be useful
+baseline_acc <- mean(test$default == "no")
+cat("\nBaseline accuracy (always predict 'no'):", round(baseline_acc, 3), "\n")
+
+#---
+slog_vars <- c("limit_bal", paste0("pay_amt", 1:6))
+prep <- function(d) { d[slog_vars] <- lapply(d[slog_vars], slog); d }
+
+predictors <- c("limit_bal", "sex", "education", "marriage", "age",
+                paste0("pay_", 1:6, "_f"), paste0("bill_amt", 1:6), paste0("pay_amt", 1:6))
+form <- reformulate(predictors, response = "default") 
+
+X_train <- model.matrix(form, prep(train))[, -1] 
+X_test <- model.matrix(form, prep(test))[, -1]
+
+mu <- colMeans(X_train)
+sdv <- apply(X_train, 2, sd)
+stopifnot(all(sdv > 0)) #every column varies in training
+X_train <- scale(X_train, center = mu, scale = sdv)
+X_test <- scale(X_test, center = mu, scale = sdv) #test uses TRAINING mean/SD
+
+y_train <- as.integer(train$default == "yes")
+y_test <- as.integer(test$default == "yes")
+
+cat("\n---Model matrix---\n")
+cat("X_train:", dim(X_train), "X_test:", dim(X_test), "\n")
+stopifnot(ncol(X_train) == ncol(X_test))
+    
+#auc.fun(): area under roc curve
+#prob = predicted probability of "yes" for each test client
+#truth = actual outcomes
+#AUC = probability a random defaulter is ranked aboth a random non-defaulter
+auc_fun <- function(prob, truth) {
+  r <- rank(prob) #rank of each prediction
+  n1 <- sum(truth == "yes"); n0 <- sum(truth =="no") #numbers of medalists / non-medalists
+  (sum(r[truth == "yes"]) - n1 * (n1 + 1) / 2) / (n1 * n0)
+}
+
+#Points on the ROC curve (true-positive rate vs false-positive)
+roc_df <- function(prob, truth, model) { #model = label
+  th <- sort(unique(c(0, prob, 1)), decreasing = TRUE)
+  data.frame(FPR = sapply(th, function(t) mean(prob[truth == "no"] >= t)),
+             TPR = sapply(th, function(t) mean(prob[truth == "yes"] >= t)),
+             Model = model)
+}
+# Confusion matrix
+# pred = predicted class "yes" or "no" for each athlete
+# prob/truth same
+# confusion matrix puts predictions in rows and actual outcomes in columns
+# diagonal holds correct classifications
+evaluate <- function(pred, prob, truth, name) {
+  pred <- factor(pred, levels = c("no", "yes"))
+  cm <- table(Predicted = pred, Actual = truth)
+  cat("\n===", name, "- confusion matrix (test set) ===\n"); print(cm)
+  data.frame(Model = name,
+             Accuracy = sum(diag(cm)) / sum(cm), #amount of clients classified correctly
+             Sensitivity = cm["yes", "yes"] / sum(cm[, "yes"]), #amount of actual defaulters correctly identified
+             Specificity = cm["no",  "no"]  / sum(cm[, "no"]),  #number of non-defualters correctly identified
+             AUC = auc_fun(prob, truth)) #auc_fun()
+}
+
+base_prob <- rep(0, nrow(test))
+base_pred <- rep("no", nrow(test))
+results <- evaluate(base_pred, base_prob, test$default, "Baseline (always 'no')")
+print(results)
+######################################
+# 4: Logistic Regression
+######################################
+

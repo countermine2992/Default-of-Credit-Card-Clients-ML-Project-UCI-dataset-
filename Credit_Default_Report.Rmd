@@ -23,16 +23,45 @@ https://github.com/countermine2992/Default-of-Credit-Card-Clients-ML-Project-UCI
 
 # Data
 
-Source: 30,000 observations of credit card clients of a Taiwanese bank from April-September 2005, donated to UCI by I-Cheng Yeh (2016), from Yeh and Lien(2009), CC by 4.0. I used a CSV copy from Kaggle, and checked it matches the UCI file.
+Source: Credit card clients of a Taiwanese bank from April-September 2005, donated to UCI by I-Cheng Yeh (2016), from Yeh and Lien(2009), CC by 4.0. I used a CSV copy from Kaggle, and checked it matches the UCI file.
 
-Variables:
+## Variables
 
+The data set contains 30,000 clients and 23 predictor variables, which split up into four groups, plus a fifth target:
 
-knitr
+1. **Client information:** 'limit_bal' (credit limit, including supplementary cards), "sex", "education", "marriage", "age", and 'id' used to identify each client, which is removed before analysis.
+2. **Repayment status:** "pay_1" to "pay_6", the repayment status from September ("pay_1", most recent, pay_2 2nd most recent in August), back to April 2005. 
+Codes: (-2 = no consumption, -1 = paid in full, 0 = minimum payment made, 1-8 = months of delay, 9 = 9 months or more). In the original dataset, pay_1 is named "PAY_0"
+The code 0 and -2 were not documented, and are interpreted as 0 = minimum payment and -2 as no consumption
+3. **Bill amounts:** "bill_amt1" to "bill_amt6", which is the amount of bill statement over the same 6 months (bill_amt1 = September, bill_amt2 = August, and so on up to bill_amt6)
+4. **Payment amounts:** "pay_amt1" to "pay_amt6", which is the amount paid in each of the 6 months, in the same order.
+5. **Target** This is the variable to be predicted: "default", whether the client defaulted on the following months payment (1 = yes, 0 = no)
+
+## Preprocessing
+
+- Removed 35 duplicates, leaving 29,965 clients
+- Codes which were undocumented were merged into "other" category, keeping those clients instead of dropping them (education 0,5,6, 345 clients; marriage 0 54 clients)
+- PAY_0 was renamed to Pay_1 for consistency. Categorical variables were then converted to factors, and repayment status was kept as numeric.
+- Money variables were all kept as genuine, negative bills counted as overpayments (1930 clients), outliers were kept but spotted. This is because they reflect signs of over payment and skewed distributions, not errors.
+- All columns were numeric on import, no missing values.
+
+- Suitability: 30,000 real clients with 23 predictors, no missing data, and a clear binary target "default"
+- Limitations: It's only one bank in one country, and only across six months in 2005. Some of the most common repayment codes are not actually documented, and results may not be applicable for other banks, especially in different countries or periods.
+- Bias: Sex and marital status are used as predictors, which may be predictors that judge on group stereotypes.
 
 # EDA
 
+- Class balance: 22.1%, meaning the majority-class baseline is about 78% accuracy, so we will use ROC-AUC, PR-AUC and a tuned threshold, not accuracy, because a classifier which would always predict no default would achieve 77.9% accuracy.
+- Repayment status: The default rate is 13.2% (-2), 16.8% (-1), 12.8% (0), then 34% at one month late, and 69% at two months.
+
+
 # Methods
+
+Train/Test validation model:
+- Using Train/Test Split, we took a stratified 70/30 split with a fixed seed (so results are reproducible), with 20,975 train and 8990 test, achieving a default rate of 22.1% in both.
+- Factors were turned into dummy variables. Signed log on limit and payments. Standardized using the training mean and standard deviation only, to avoid test-set leakage.
+- Tuning within the training set only, and only used once for the final comparison.
+- Metrics: ROC-AUC, sensitivity, specificity and accuracy , compared to 77.9% baseline.
 
 ## Logistic regression
 ## Linear Discriminant Analysis
