@@ -52,7 +52,15 @@ The code 0 and -2 were not documented, and are interpreted as 0 = minimum paymen
 # EDA
 
 - Class balance: 22.1%, meaning the majority-class baseline is about 78% accuracy, so we will use ROC-AUC, PR-AUC and a tuned threshold, not accuracy, because a classifier which would always predict no default would achieve 77.9% accuracy.
-- Repayment status: The default rate is 13.2% (-2), 16.8% (-1), 12.8% (0), then 34% at one month late, and 69% at two months.
+- Repayment status: The default rate is 13.2% (-2), 16.8% (-1), 12.8% (0), then 34% at one month late, and 69% at two months. Strongest signal, and not linear in the code, so factors in logistic regression.
+```{r fig-pay1, fig.cap="Default rate by most recent repayment status.", out.width="75%"}
+knitr::include_graphics("plots/default.png")
+```
+- Demographics
+- Credit limit: Median NT$90,000 for defaulters vs NT$150,000 for non-defaulters.
+--boxplot--
+- Skewness: Payments are very
+
 
 
 # Methods
@@ -64,7 +72,9 @@ Train/Test validation model:
 - Metrics: ROC-AUC, sensitivity, specificity and accuracy , compared to 77.9% baseline.
 
 ## Logistic regression
+
 ## Linear Discriminant Analysis
+
 ## Random Forest
 ## Neural Networks
 

@@ -16,29 +16,31 @@
 #####################################################################
 # 0: SETUP AND VERSIONS
 #####################################################################
+# download the credit card ml_project and put in the same folder as the file. set working directory to that folder
 # R Version: 4.3.0 or newer #########################################
-
 #Packages: Versions used in testing
 library(MASS) #LDA: Version 7.3-66
 library(tidyverse) #version 2.0.0
 library(randomForest) #Random Forest: Version 4.7-1.2
 library(keras3) #Neural Networks: Version 1.5.1
+library(glmnet) # penalised logistic regression: Version 5.2
 
 #### USER DEFINED INPUTS ###########################################
 data_raw <- read.csv("data/UCI_Credit_Card.csv", header=TRUE, stringsAsFactors = FALSE)
 n.rows.exp <- 30000 #expected number of rows in the data-set
 n.cols.exp <- 25 #expected number of columns in the data-set
-age_range = c(18, 100)
-sd_limit <- 3
+age_range = c(18, 100) #plausible adult ages; anything outside stops the code
+sd_limit <- 3 #SDs which are used to flag outliers
+cutoff <- 0.5 #predicted probability above which a client is classified as default
 seed <- 2000 #random seed, so the split and results can be reproduced
-train_frac <- 0.7 #fraction of athletes used in the training data to fit models. Rest is used to test
+train_frac <- 0.7 #fraction of clients used in the training data to fit models. Rest is used to test
 
 ####################################################################
 ### 1. DATA VALIDATION
 ####################################################################
 # Aim: Validate the data. Confirm that the data is 30000 rows x 25 columns, no missing values
 # No missing/impossible values, and variables are the right type. Count duplicates
-# Analysing the output: Every check should show 0's except the duplicate count, expecting undocumented values
+# Analysing the output: Missing values 0, 35 duplicates, and undocumented codes expected in education, marriage and pay_1
 
 #Fix the names
 names(data_raw) <- tolower(names(data_raw))
@@ -86,8 +88,11 @@ for (v in c("limit_bal", "age", "bill_amt1", "pay_amt1")) {
 ####################################################################################################################
 # 2. Clean the data and Exploratory Data Analysis (EDA)
 ####################################################################################################################
-#Aim: Explore the data to decide which models are appropriate
-# and thus decide which kinds of analysis are appropriate
+#Aim: Clean the data, then see which predictors relate to default and how the variables
+# are distributed, in order to decide which models and metrics are appropriate.
+# Method: Using class balance and baseline, default rate by repayment status and demographics
+# credit limit, skewness of money variables, correlation between bills
+# Looking for predictors whose default rate differs between groups
 
 #2a: Cleaning up the data, due to 35 duplicates and undocumented codes 
 n_dup <- sum(duplicated(data_raw[, names(data_raw) != "id"]))
@@ -169,7 +174,7 @@ ggplot(dat, aes(default, limit_bal, fill = default)) +
 #From the box plot, we can see that the data is heavily right-skewed
 #Checking skewness of money variables so we can scale data accordingly for LDA and neural network
 skew <- function(x) mean((x - mean(x))^3) / sd(x)^3 # 0 = symmetric, > 0 = long right tail
-slog <- function(x) sign(x) * log1p(abs(x))
+slog <- function(x) sign(x) * log1p(abs(x)) #signed log: log(1+|x|) keeping the sign, so negative bills are fine
 money <- c("limit_bal", paste0("bill_amt", 1:6), paste0("pay_amt", 1:6))
 
 cat("\n---Skewness of money variables---\n")
@@ -185,11 +190,12 @@ ggplot(dat, aes(bill_amt1)) +
 cat("\n---Correlation between bill amounts ---\n")
 bill_cor <- cor(dat[paste0("bill_amt", 1:6)])
 print(round(bill_cor, 2))
-#cdf <- as.data.frame(as.table(bill_cor)) #Failed on this section
-#ggplot(cdf, aes(Var1, Var2, fill = Freq)) 
- # geom_text(aes(label = round(Freq, 2)), size = 3) +
-  #scale_fill_gradient(low = "white", high = "firebrick", limits = c(0,1)) +
-#  labs(x = "", y = "", fill = "r")
+cdf <- as.data.frame(as.table(bill_cor))
+ggplot(cdf, aes(Var1, Var2, fill = Freq)) +
+  geom_tile() +
+  geom_text(aes(label = round(Freq, 2)), size = 3) +
+  scale_fill_gradient(low = "white", high = "red", limits = c(0.75,1)) + #everything is between 0.8-1 so for better colour disparities
+  labs(x = "", y = "", fill = "r")
 
 #Decisions from the EDA:
 # - ~22% default: Meaning ~78% of customers don't default. Don't use accuracy to compare models, use ROC-AUC
@@ -199,8 +205,12 @@ print(round(bill_cor, 2))
 
 ###########################################################
 # 3: Train/test split
-###########################################################
-#Aim: Split the data into training (70%) and test (30%) sets, using hold-out CV
+###########################################################p
+#Aim: Split the data into training (70%) and test (30%) sets, using hold-out test set
+# Estimating how well each model predicts clients it hasnt seen.
+# 70% of the clients train the model (training set) and 30% is held back as a test set used once at the end.
+# Split is stratified, (70% of defaulters and 70% of non-defaulters) so that both sets
+# keep the 22% default rate
 
 set.seed(seed)
 idx_yes <- which(dat$default== "yes") 
@@ -250,10 +260,10 @@ stopifnot(ncol(X_train) == ncol(X_test))
 #auc.fun(): area under roc curve
 #prob = predicted probability of "yes" for each test client
 #truth = actual outcomes
-#AUC = probability a random defaulter is ranked aboth a random non-defaulter
+#AUC = probability a random defaulter is ranked above a random non-defaulter
 auc_fun <- function(prob, truth) {
   r <- rank(prob) #rank of each prediction
-  n1 <- sum(truth == "yes"); n0 <- sum(truth =="no") #numbers of medalists / non-medalists
+  n1 <- sum(truth == "yes"); n0 <- sum(truth =="no") #numbers of defaulters / non-defaulters
   (sum(r[truth == "yes"]) - n1 * (n1 + 1) / 2) / (n1 * n0)
 }
 
@@ -265,7 +275,7 @@ roc_df <- function(prob, truth, model) { #model = label
              Model = model)
 }
 # Confusion matrix
-# pred = predicted class "yes" or "no" for each athlete
+# pred = predicted class "yes" or "no" for each client
 # prob/truth same
 # confusion matrix puts predictions in rows and actual outcomes in columns
 # diagonal holds correct classifications
@@ -284,7 +294,105 @@ base_prob <- rep(0, nrow(test))
 base_pred <- rep("no", nrow(test))
 results <- evaluate(base_pred, base_prob, test$default, "Baseline (always 'no')")
 print(results)
-######################################
-# 4: Logistic Regression
-######################################
 
+##########################################################
+# 4. LOGISTIC REGRESSION
+##########################################################
+# Aim: Answer the main research question with nested logistic models
+# does repayment behaviour add predictive power beyond credit limit and demographics?
+# (b) Fit a lasso-penalised logistic regression (handles correlated bill amounts)
+# for the model comparison.
+# Analysing the output: likelihood-ratio test p-values (small = the added group helps),
+# test AUC of each model (higher = better ranking of defaulters), lasso test metrics.
+
+d_train <- prep(train)
+d_test <- prep(test)
+
+demog <- c("sex", "education", "marriage", "age")
+rep_f <- paste0("pay_", 1:6, "_f")
+money <- c(paste0("bill_amt", 1:6), paste0("pay_amt", 1:6))
+
+m_demog <- glm(reformulate(demog, "default"), data = d_train, family = binomial)
+m_limit <- glm(reformulate(c(demog, "limit_bal"), "default"), data = d_train, family = binomial)
+m_rep <- glm(reformulate(c(demog, "limit_bal", rep_f), "default"), data = d_train, family = binomial)
+m_full <- glm(reformulate(c(demog, "limit_bal", rep_f, money), "default"), data = d_train, family = binomial)
+m_rep_only <- glm(reformulate(rep_f, "default"), data = d_train, family = binomial)
+
+#Likelihood-ratio (deviance) tests: does each added group significantly improve the fit?
+cat("\n---Likelihood-ratio tests (training set) ---\n") 
+print(anova(m_demog, m_limit, m_rep, m_full, test = "Chisq"))
+
+nested <- list("Demographics" = m_demog,
+               "Demographics + limit" = m_limit,
+               "Repayment status only" = m_rep_only,
+               "Demographics + limit + repayment" = m_rep,
+               "Full (+ bills and payments" = m_full)
+nested_auc <- sapply(nested, function(m)
+  auc_fun(predict(m, newdata = d_test, type = "response"), test$default))
+cat("\n---Test AUC of nested models---\n")
+print(round(nested_auc, 3))
+print(round(sapply(nested, AIC), 0))
+
+cat("\n--- Odds ratios for pay_1 (repayment model)---\n")
+or <- exp(coef(m_rep))
+print(round(or[grep("pay_1_f", names(or))], 2))
+
+set.seed(seed)
+cv_lasso <- cv.glmnet(X_train, y_train, family = "binomial", alpha = 1,
+                      type.measure = "auc", nfolds = 10)
+plot(cv_lasso)
+cat("\nChosen lambda (max CV AUC):", signif(cv_lasso$lambda.min, 3),
+    " CV AUC:", round(max(cv_lasso$cvm), 3), "\n")
+
+lasso_coef <- coef(cv_lasso, s = "lambda.min")
+cat("Non-zero coefficients:", sum(lasso_coef[-1] != 0), "of", nrow(lasso_coef) -1, "\n")
+cat("Dropped by the lasso:", rownames(lasso_coef)[-1][lasso_coef[-1] == 0], "\n")
+    
+lasso_prob <- as.numeric(predict(cv_lasso, X_test, s = "lambda.min", type = "response"))
+lasso_pred <- ifelse(lasso_prob > cutoff, "yes", "no")
+results <- rbind(results, evaluate(lasso_pred, lasso_prob, test$default, "Lasso logistic"))
+print(results)
+
+########################################################################
+# 5. LDA 
+########################################################################
+#Aim: Fit LDA as a alternative to logistic regression
+
+#Assumption checks (training set only)
+num_cols <- c("limit_bal", "age", paste0("bill_amt", 1:6), paste0("pay_amt", 1:6))
+
+#Equal covariance
+sd_by_class <- sapply(c("no", "yes"), function(g)
+  apply(X_train[train$default == g, num_cols], 2, sd))
+cat("\n---SD ratio (default / no default), standardised inputs---\n")
+print(round(sd_by_class[, "yes"] / sd_by_class[, "no"], 2))
+
+cat("\n---Within class skewness (non-defaulters---\n")
+print(round(apply(X_train[train$default == "no", num_cols], 2, skew), 2))
+
+lda_fit <- lda(x = X_train, grouping = train$default)
+cat("\n---LDA prior probabilities---\n")
+print(round(lda_fit$prior, 3))
+
+
+cat("\n---Largest LD1 coefficients (standardised inputs)---\n")
+ld1 <- lda_fit$scaling[, 1]
+print(round(ld1[order(abs(ld1), decreasing = TRUE)][1:10], 3))
+
+lda_prob <- predict(lda_fit, X_test)$posterior[, "yes"]
+lda_pred <- ifelse(lda_prob > cutoff, "yes", "no")
+results <- rbind(results, evaluate(lda_pred, lda_prob, test$default, "LDA"))
+print(results)
+
+########################################################################
+# 6. Random Forest
+########################################################################
+
+
+########################################################################
+# 7. MLP Neural Network
+########################################################################
+
+########################################################################
+# 8. Conclusions and Results
+########################################################################
