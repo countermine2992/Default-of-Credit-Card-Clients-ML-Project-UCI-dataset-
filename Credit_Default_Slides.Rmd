@@ -1,0 +1,81 @@
+---
+title: "Predicting Credit Card Default"
+subtitle: "Does repayment behaviour beat credit limit and demographics?"
+author: "RR"
+date: "11 December 2026"
+output: beamer_presentation
+editor_options: 
+  markdown: 
+    wrap: 72
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, out.width = "70%", fig.align = "center")
+```
+
+## Motivation and research questions
+
+- Lenders must estimate default risk to approve clients and set credit
+  limits
+- **Main question:** Do recent repayment behaviours predict next-month
+  default better than credit limit and demographics?
+- **Extension:** Does a neural network add value over penalised logistic
+  regression?
+- Code:
+  github.com/countermine2992/Default-of-Credit-Card-Clients-ML-Project-UCI-dataset-
+
+## Dataset
+
+- UCI Default of Credit Card Clients: Taiwanese bank, Apr–Sep 2005 (CC
+  BY 4.0)
+- 30,000 clients, 23 predictors: demographics, limit, 6 months of
+  repayment status, bills, payments; 22.1% default
+- Cleaning: 35 duplicates removed, undocumented codes merged into
+  "other", no missing data
+
+```{r}
+knitr::include_graphics("plots/default_by_pay1.png")
+```
+
+## Methodology
+
+- Stratified 70/30 split (20,975 / 8,990); inputs signed-logged and
+  standardised using **training statistics only**
+- **Lasso logistic (GLM):**
+  $\log\frac{p}{1-p} = \beta_0 + \beta^\top x$, L1 penalty, $\lambda$ by
+  10-fold CV
+- **LDA:** Gaussian classes, shared $\Sigma$, giving a linear boundary
+- **Random forest:** 500 bootstrapped trees, `mtry` = 4 by OOB AUC
+- **MLP:** 48 → 16 → 16 → 1, ReLU/sigmoid, cross-entropy, dropout, early
+  stopping
+- Judged by **AUC** (always predicting "no default" already gives 77.9%
+  accuracy)
+
+## Results: the main question
+
+| Model                     |  Test AUC |
+|---------------------------|----------:|
+| Demographics              |     0.553 |
+| \+ credit limit           |     0.629 |
+| **Repayment status only** | **0.736** |
+| Full model                |     0.772 |
+
+- Likelihood-ratio tests all $p < 2.2\times10^{-16}$; repayment cut
+  deviance by 3,149 vs 554 for limit
+- Two months late = **10.3×** the odds of default
+- **Yes: repayment behaviour is by far the strongest predictor**
+
+## Model comparison and conclusions
+
+```{r, out.width="55%"}
+knitr::include_graphics("plots/roc_curves.png")
+```
+
+- Test AUC: lasso 0.773, LDA 0.773, RF 0.769, MLP 0.774, within sampling
+  error
+- Neural network and forest add nothing: with factor-coded repayment,
+  the log-odds is close to linear
+- At threshold 0.5 only 34–38% of defaulters caught, so the threshold
+  should reflect costs
+- **Recommendation:** lasso logistic regression: equally accurate,
+  interpretable, simpler

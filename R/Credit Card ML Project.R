@@ -1,7 +1,8 @@
-###This code uses ML techniques to answer a research question
-# of credit card clients from UCI data-set:
+###This code compares classification models for predicting next-month credit card default
+# from the UCI data-set:
 # (UCI_Credit_Card.csv)
-# Do recent repayment behaviours predict default better than credit limit and demographics?
+# Research Q: Do recent repayment behaviours predict default better than credit limit and demographics?
+# Does a neural network add predictive value over penalised logistic regression?
 # Client Report Script:
 # 0: Setup and Versions
 # 1: Data quality checks
@@ -17,6 +18,7 @@
 # 0: SETUP AND VERSIONS
 #####################################################################
 # download the credit card ml_project and put in the same folder as the file. set working directory to that folder
+#Put UCI_Credit_Card.csv in the data/ folder
 # R Version: 4.3.0 or newer #########################################
 #Packages: Versions used in testing
 library(MASS) #LDA: Version 7.3-66
@@ -129,6 +131,9 @@ stopifnot(is.factor(dat$default), is.factor(dat$sex), is.factor(dat$education), 
 
 # 2C: EDA now that we have cleaned up the data.
 #Class balance, in order to decide evaluation metrics
+
+dir.create("plots", showWarnings = FALSE)
+
 cat("\n---Class balance---\n")
 print(round(prop.table(table(dat$default)), 3))
 ggplot(dat, aes(default, fill = default)) + 
@@ -141,11 +146,13 @@ rate_pay1 <- dat %>%
   group_by(pay_1) %>%
   summarise(n = n(), default_rate = round(mean(default == "yes"), 3))
 print(rate_pay1)
-ggplot(rate_pay1, aes(factor(pay_1), default_rate)) +
+p_pay1 <- ggplot(rate_pay1, aes(factor(pay_1), default_rate)) +
   geom_col(fill = "blue") + 
   geom_hline(yintercept = mean(dat$default =="yes"), linetype = 2) +
   labs(x = "Repayment status, most recent month (pay_1)", y = "Default rate",
        caption = "Note: Dashed line = overall default rate")
+print(p_pay1)
+ggsave("plots/default_by_pay1.png", p_pay1, width = 7, height = 4.5, dpi = 200)
 
 #Default rate by demographics (education and sex)
 #Baseline model and bias discussion
@@ -166,10 +173,11 @@ ggplot(group, aes(education, default_rate, fill = sex)) +
 #Credit limit by outcome
 cat("\n---Median credit limit by outcome ---\n")
 print(dat %>% group_by(default) %>% summarise(median_limit = median(limit_bal)))
-ggplot(dat, aes(default, limit_bal, fill = default)) + 
+p_limit <- ggplot(dat, aes(default, limit_bal, fill = default)) + 
   geom_boxplot(show.legend = FALSE) +
   scale_y_log10() + #We get a lot of outliers if we don't use log scale due to clients with high credit limits, so log scale to make more symmetric
   labs(x = "Default next month", y = "Credit limit (NT$, log scale)")
+ggsave("plots/limit_boxplot.png", p_limit, width = 6, height = 4.5, dpi = 200)
 
 #From the box plot, we can see that the data is heavily right-skewed
 #Checking skewness of money variables so we can scale data accordingly for LDA and neural network
@@ -191,11 +199,14 @@ cat("\n---Correlation between bill amounts ---\n")
 bill_cor <- cor(dat[paste0("bill_amt", 1:6)])
 print(round(bill_cor, 2))
 cdf <- as.data.frame(as.table(bill_cor))
-ggplot(cdf, aes(Var1, Var2, fill = Freq)) +
+p_corr <- ggplot(cdf, aes(Var1, Var2, fill = Freq)) +
   geom_tile() +
   geom_text(aes(label = round(Freq, 2)), size = 3) +
   scale_fill_gradient(low = "white", high = "red", limits = c(0.75,1)) + #everything is between 0.8-1 so for better colour disparities
   labs(x = "", y = "", fill = "r")
+
+print(p_corr)
+ggsave("plots/bill_correlation.png", p_corr, width = 5.5, height = 4.5, dpi = 200)
 
 #Decisions from the EDA:
 # - ~22% default: Meaning ~78% of customers don't default. Don't use accuracy to compare models, use ROC-AUC
@@ -233,7 +244,6 @@ stopifnot(nrow(train) +nrow(test) == nrow(dat),
 baseline_acc <- mean(test$default == "no")
 cat("\nBaseline accuracy (always predict 'no'):", round(baseline_acc, 3), "\n")
 
-#---
 slog_vars <- c("limit_bal", paste0("pay_amt", 1:6))
 prep <- function(d) { d[slog_vars] <- lapply(d[slog_vars], slog); d }
 
@@ -327,24 +337,32 @@ nested <- list("Demographics" = m_demog,
                "Repayment status only" = m_rep_only,
                "Demographics + limit + repayment" = m_rep,
                "Full (+ bills and payments" = m_full)
-nested_auc <- sapply(nested, function(m)
+nested_auc <- sapply(nested, function(m) #test-set AUC of each nested model
   auc_fun(predict(m, newdata = d_test, type = "response"), test$default))
 cat("\n---Test AUC of nested models---\n")
 print(round(nested_auc, 3))
-print(round(sapply(nested, AIC), 0))
+print(round(sapply(nested, AIC), 0)) #lower AIC = better fit for its complexity
+
+nested_tab <- data.frame(Model = names(nested), ##Saving the tables to knit in the report
+                         Test_AUC = round(nested_auc, 3),
+                         AIC = round(sapply(nested, AIC), 0))
+saveRDS(nested_tab, "outputs/nested_models.rds")
 
 cat("\n--- Odds ratios for pay_1 (repayment model)---\n")
-or <- exp(coef(m_rep))
+or <- exp(coef(m_rep)) #odds ratios relative to pay_1 = -2
 print(round(or[grep("pay_1_f", names(or))], 2))
 
 set.seed(seed)
 cv_lasso <- cv.glmnet(X_train, y_train, family = "binomial", alpha = 1,
                       type.measure = "auc", nfolds = 10)
+png("plots/lasso_cv.png", width = 1400, height = 1000, res = 200)
 plot(cv_lasso)
+dev.off()
+
 cat("\nChosen lambda (max CV AUC):", signif(cv_lasso$lambda.min, 3),
     " CV AUC:", round(max(cv_lasso$cvm), 3), "\n")
 
-lasso_coef <- coef(cv_lasso, s = "lambda.min")
+lasso_coef <- coef(cv_lasso, s = "lambda.min") # coefficients at chosen lambda
 cat("Non-zero coefficients:", sum(lasso_coef[-1] != 0), "of", nrow(lasso_coef) -1, "\n")
 cat("Dropped by the lasso:", rownames(lasso_coef)[-1][lasso_coef[-1] == 0], "\n")
     
@@ -357,25 +375,26 @@ print(results)
 # 5. LDA 
 ########################################################################
 #Aim: Fit LDA as a alternative to logistic regression
+#Check whether discriminant analysis predicts better than logistic regression.
+# LDA assumes normal predictors within each group with the same covariance matrix
 
-#Assumption checks (training set only)
+#assumption checks on the training set
 num_cols <- c("limit_bal", "age", paste0("bill_amt", 1:6), paste0("pay_amt", 1:6))
 
-#Equal covariance
+#Equal covariance, comparing each variable spread in two groups
 sd_by_class <- sapply(c("no", "yes"), function(g)
   apply(X_train[train$default == g, num_cols], 2, sd))
 cat("\n---SD ratio (default / no default), standardised inputs---\n")
 print(round(sd_by_class[, "yes"] / sd_by_class[, "no"], 2))
 
-cat("\n---Within class skewness (non-defaulters---\n")
+cat("\n---Within class skewness (non-defaulters---\n") #skewness within the class. 0 is symmetric similar to a normal distribution
 print(round(apply(X_train[train$default == "no", num_cols], 2, skew), 2))
 
-lda_fit <- lda(x = X_train, grouping = train$default)
+lda_fit <- lda(x = X_train, grouping = train$default) #fit LDA on standardised training inputs
 cat("\n---LDA prior probabilities---\n")
-print(round(lda_fit$prior, 3))
+print(round(lda_fit$prior, 3)) #priors = class proportions in the training set
 
-
-cat("\n---Largest LD1 coefficients (standardised inputs)---\n")
+cat("\n---Largest LD1 coefficients (standardised inputs)---\n") 
 ld1 <- lda_fit$scaling[, 1]
 print(round(ld1[order(abs(ld1), decreasing = TRUE)][1:10], 3))
 
@@ -387,12 +406,172 @@ print(results)
 ########################################################################
 # 6. Random Forest
 ########################################################################
+# Aim: Check whether a flexible non-linear method predicts better
+# Random forest grows many classification trees, each on a bootstrap sample of the training clients,
+# mtry random predictors per split, and mtry tuned by OOB AUC
 
+rf_vars <- c("limit_bal", "sex", "education", "marriage", "age", 
+             paste0("pay_", 1:6), paste0("bill_amt", 1:6), paste0("pay_amt", 1:6))
+rf_form <- reformulate(rf_vars, response = "default") # default ~ all 23 predictors
+
+#choosing mtry by OOB AUC, each tree is tested on the training clients left out of the bootstrap sample
+# so no separate validation set is needed
+mtry_grid <- c(2, 4, 8)
+oob_auc <- sapply(mtry_grid, function(m) {
+  set.seed(seed)
+  f <- randomForest(rf_form, data = train, ntree = 200, mtry = m)
+  auc_fun(f$votes[, "yes"], train$default) #votes = OOB predicted probabilities
+})
+cat("\n---OOB AUC by mtry (training set)---\n")
+print(data.frame(mtry = mtry_grid, OOB_AUC = round(oob_auc, 3)))
+mtry_best <- mtry_grid[which.max(oob_auc)] 
+cat("Chosen mtry:", mtry_best, "\n")
+
+set.seed(seed) # final forest with the chosen mtry
+rf_fit <- randomForest(rf_form, data = train, ntree = 500, mtry = mtry_best, importance = TRUE)
+print(rf_fit) #lines begin to flatten towards 500 trees
+png("plots/rf_error.png", width = 1400, height = 1000, res = 200)
+plot(rf_fit, main = "Random forest: OOB error vs number of trees")
+legend("right", legend = c("Overall", "No default", "Default"),
+       col = 1:3, lty = 1:3, bty = "n")
+dev.off()
+
+#Variable importance: mean decrease in accuracy when each predictor is randomly permuted
+cat("\n---Top 10 variables by importance (mean decrease in accuracy---\n")
+imp <- importance(rf_fit, type = 1)
+print(round(imp[order(imp[, 1], decreasing = TRUE), , drop = FALSE][1:10, , drop = FALSE], 1))
+png("plots/rf_importance.png", width = 1400, height = 1000, res = 200)
+varImpPlot(rf_fit, type = 1, n.var = 10, main = "Random forest: variable importance")
+dev.off()
+
+rf_prob <- predict(rf_fit, newdata = test, type = "prob")[, "yes"] # share of trees which vote default
+rf_pred <- ifelse(rf_prob > cutoff, "yes", "no") #class usign cutoff
+results <- rbind(results, evaluate(rf_pred, rf_prob, test$default, "Random forest"))
+print(results)
 
 ########################################################################
 # 7. MLP Neural Network
 ########################################################################
+#Aim: Fit the required deep learning mode, and check whether its extra flexibility improves
+# on the linear models and the random forest.
+# Dropout and early stopping on validation AUC to minimise overfitting.
+set_random_seed(seed)
 
+#shuffling the training rows
+perm <- sample(nrow(X_train)) 
+X_tr_mlp <- X_train[perm, ]
+y_tr_mlp <- y_train[perm]
+
+mlp <- keras_model_sequential(input_shape = ncol(X_train)) %>% #48 inputs: 16 --> 16 --> 1 with dropout after each hidden layer
+  layer_dense(units = 16, activation = "relu") %>%
+  layer_dropout(rate = 0.3) %>%
+  layer_dense(units = 16, activation = "relu") %>%
+  layer_dropout(rate = 0.3) %>%
+  layer_dense(units = 1, activation = "sigmoid") #output is probability of default
+summary(mlp) 
+
+mlp %>% compile(optimizer = optimizer_rmsprop(),
+              loss = "binary_crossentropy",
+              metrics = list(metric_auc(name = "auc"))) 
+
+history <- mlp %>% fit(
+  X_tr_mlp, y_tr_mlp,
+  epochs = 50, batch_size = 256, validation_split = 0.2, verbose = 0,
+  callbacks = list(callback_early_stopping(monitor = "val_auc", mode = "max",
+                                           patience = 5, restore_best_weights = TRUE)))
+p_hist <- plot(history)
+print(p_hist)
+ggsave("plots/mlp_history.png", p_hist, width = 7, height = 4.5, dpi = 200)
+cat("\nEpochs run: ", length(history$metrics$loss),
+    "Best validation AUC:", round(max(history$metrics$val_auc), 3), "\n")
+
+mlp_prob <- as.numeric(predict(mlp, X_test, verbose = 0))
+mlp_pred <- ifelse(mlp_prob > cutoff, "yes", "no")
+results <- rbind(results, evaluate(mlp_pred, mlp_prob, test$default, "MLP neural network"))
+print(results)
 ########################################################################
 # 8. Conclusions and Results
 ########################################################################
+# Aim: Compare all models and draw conclusions
+# AUC and thresholds tuned on training set
+# Calibration checks to make sure predictions are accurate
+
+# test set comparison at threshold 0.5
+cat("\n---Test-set performance, 0.5 threshold ---\n")
+print(results %>% mutate(across(where(is.numeric), ~round(.x, 3))))
+dir.create("outputs", showWarnings = FALSE)
+saveRDS(results, "outputs/results_05.rds")
+
+fits <- results[-1, ] #drop the baseline
+cat("Highest test AUC:", fits$Model[which.max(fits$AUC)], "\n")
+
+#ROC curves on the test set
+roc_all <- rbind(roc_df(lasso_prob, test$default, "Lasso logistic regression"),
+                 roc_df(lda_prob, test$default, "LDA"),
+                 roc_df(rf_prob, test$default, "Random forest"),
+                 roc_df(mlp_prob, test$default, "MLP"))
+
+p_roc <- ggplot(roc_all, aes(FPR, TPR, colour = Model)) +
+  geom_line(linewidth = 0.8) +
+  geom_abline(linetype = "dashed") +
+  labs(x = "False positive rate (1 - specificity)",
+       y = "True positive rate (sensitivity)") +
+  theme_minimal()
+print(p_roc)
+ggsave("plots/roc_curves.png", p_roc, width = 7, height = 5, dpi = 200)
+
+#Threshold chosen on the training set
+youden_th <- function(prob, truth) {
+  th <- seq(0.05, 0.95, by = 0.01)
+  J <- sapply(th, function(t) mean(prob[truth == "yes"] >= t) +
+                mean(prob[truth == "no"] < t) -1)
+  th[which.max(J)]
+}
+
+#
+train_prob <- list(
+  "Lasso logistic regression" = as.numeric(predict(cv_lasso, X_train, s = "lambda.min", type = "response")),
+  "LDA" = predict(lda_fit, X_train)$posterior[, "yes"],
+  "Random forest" = rf_fit$votes[, "yes"],
+  "MLP" = as.numeric(predict(mlp, X_train, verbose = 0)))
+test_prob <- list("Lasso logistic regression" = lasso_prob, "LDA" = lda_prob,
+                  "Random forest" = rf_prob, "MLP" = mlp_prob)
+        
+thresholds <- sapply(train_prob, youden_th, truth = train$default)
+cat("\n---Thresholds chosen on the training set---\n")
+print(thresholds)
+
+results_tuned <- do.call(rbind, lapply(names(test_prob), function(m){
+  pred <- ifelse(test_prob[[m]] >= thresholds[m], "yes", "no")
+  evaluate(pred, test_prob[[m]], test$default, paste0(m, " (t = ", thresholds[m], ")"))
+}))
+cat("\n--- Test-set performance (tuned thresholds) ---\n")
+print(results_tuned %>% mutate(across(where(is.numeric), ~ round(.x, 3))))
+
+#Calibration on the test set
+cal_df <- do.call(rbind, lapply(names(test_prob), function(m){
+  data.frame(p = test_prob[[m]], y = y_test, Model = m) %>%
+    mutate(bin = ntile(p, 10)) %>%
+    group_by(Model, bin) %>%
+    summarise(pred = mean(p), obs = mean(y), .groups = "drop")
+}))
+
+cat("\n---Calibration by decile (test set)---\n")
+print(cal_df %>% mutate(across(c(pred, obs), ~ round(.x, 3))), n = 40)
+
+p_cal <- ggplot(cal_df, aes(pred, obs, colour = Model)) +
+  geom_abline(linetype = "dashed") + 
+  geom_point(size = 1.8) +
+  geom_line(linewidth = 0.6) +
+  facet_wrap(~ Model) +
+  coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
+  labs(title = "Test-set calibration by probability decile",
+       x = "Mean predicted probability", y = "Observed default rate") +
+  theme_minimal() +
+  theme(legend.position = "none")
+print(p_cal)
+ggsave("plots/calibration.png", p_cal, width = 7, height = 6, dpi = 200)
+saveRDS(cal_df, "outputs/calibration.rds")
+
+#Notes:
+#
