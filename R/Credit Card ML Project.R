@@ -14,9 +14,9 @@
 # 7: MLP Neural Network
 # 8: Comparison and results
 
-#####################################################################
+#######################################################################
 # 0: SETUP AND VERSIONS
-#####################################################################
+#######################################################################
 # download the credit card ml_project and put in the same folder as the file. set working directory to that folder
 #Put UCI_Credit_Card.csv in the data/ folder
 # R Version: 4.3.0 or newer #########################################
@@ -133,6 +133,7 @@ stopifnot(is.factor(dat$default), is.factor(dat$sex), is.factor(dat$education), 
 #Class balance, in order to decide evaluation metrics
 
 dir.create("plots", showWarnings = FALSE)
+dir.create("outputs", showWarnings = FALSE)
 
 cat("\n---Class balance---\n")
 print(round(prop.table(table(dat$default)), 3))
@@ -336,7 +337,7 @@ nested <- list("Demographics" = m_demog,
                "Demographics + limit" = m_limit,
                "Repayment status only" = m_rep_only,
                "Demographics + limit + repayment" = m_rep,
-               "Full (+ bills and payments" = m_full)
+               "Full (+ bills and payments)" = m_full)
 nested_auc <- sapply(nested, function(m) #test-set AUC of each nested model
   auc_fun(predict(m, newdata = d_test, type = "response"), test$default))
 cat("\n---Test AUC of nested models---\n")
@@ -387,7 +388,7 @@ sd_by_class <- sapply(c("no", "yes"), function(g)
 cat("\n---SD ratio (default / no default), standardised inputs---\n")
 print(round(sd_by_class[, "yes"] / sd_by_class[, "no"], 2))
 
-cat("\n---Within class skewness (non-defaulters---\n") #skewness within the class. 0 is symmetric similar to a normal distribution
+cat("\n---Within class skewness (non-defaulters)---\n") #skewness within the class. 0 is symmetric similar to a normal distribution
 print(round(apply(X_train[train$default == "no", num_cols], 2, skew), 2))
 
 lda_fit <- lda(x = X_train, grouping = train$default) #fit LDA on standardised training inputs
@@ -429,9 +430,9 @@ cat("Chosen mtry:", mtry_best, "\n")
 
 set.seed(seed) # final forest with the chosen mtry
 rf_fit <- randomForest(rf_form, data = train, ntree = 500, mtry = mtry_best, importance = TRUE)
-print(rf_fit) #lines begin to flatten towards 500 trees
+print(rf_fit) 
 png("plots/rf_error.png", width = 1400, height = 1000, res = 200)
-plot(rf_fit, main = "Random forest: OOB error vs number of trees")
+plot(rf_fit, main = "Random forest: OOB error vs number of trees") #lines begin to flatten about 100 trees
 legend("right", legend = c("Overall", "No default", "Default"),
        col = 1:3, lty = 1:3, bty = "n")
 dev.off()
@@ -474,19 +475,19 @@ mlp %>% compile(optimizer = optimizer_rmsprop(),
               loss = "binary_crossentropy",
               metrics = list(metric_auc(name = "auc"))) 
 
-history <- mlp %>% fit(
+history <- mlp %>% fit( #Fitting holding back on 20% of training set for early stopping
   X_tr_mlp, y_tr_mlp,
   epochs = 50, batch_size = 256, validation_split = 0.2, verbose = 0,
   callbacks = list(callback_early_stopping(monitor = "val_auc", mode = "max",
                                            patience = 5, restore_best_weights = TRUE)))
-p_hist <- plot(history)
+p_hist <- plot(history) #Loss and AUC for training vs validation
 print(p_hist)
-ggsave("plots/mlp_history.png", p_hist, width = 7, height = 4.5, dpi = 200)
+ggsave("plots/mlp_history.png", p_hist, width = 7, height = 4.5, dpi = 200)  
 cat("\nEpochs run: ", length(history$metrics$loss),
     "Best validation AUC:", round(max(history$metrics$val_auc), 3), "\n")
 
-mlp_prob <- as.numeric(predict(mlp, X_test, verbose = 0))
-mlp_pred <- ifelse(mlp_prob > cutoff, "yes", "no")
+mlp_prob <- as.numeric(predict(mlp, X_test, verbose = 0)) #predict using proabbility of default
+mlp_pred <- ifelse(mlp_prob > cutoff, "yes", "no") #class using cutoff
 results <- rbind(results, evaluate(mlp_pred, mlp_prob, test$default, "MLP neural network"))
 print(results)
 ########################################################################
@@ -499,7 +500,6 @@ print(results)
 # test set comparison at threshold 0.5
 cat("\n---Test-set performance, 0.5 threshold ---\n")
 print(results %>% mutate(across(where(is.numeric), ~round(.x, 3))))
-dir.create("outputs", showWarnings = FALSE)
 saveRDS(results, "outputs/results_05.rds")
 
 fits <- results[-1, ] #drop the baseline
@@ -520,35 +520,9 @@ p_roc <- ggplot(roc_all, aes(FPR, TPR, colour = Model)) +
 print(p_roc)
 ggsave("plots/roc_curves.png", p_roc, width = 7, height = 5, dpi = 200)
 
-#Threshold chosen on the training set
-youden_th <- function(prob, truth) {
-  th <- seq(0.05, 0.95, by = 0.01)
-  J <- sapply(th, function(t) mean(prob[truth == "yes"] >= t) +
-                mean(prob[truth == "no"] < t) -1)
-  th[which.max(J)]
-}
-
-#
-train_prob <- list(
-  "Lasso logistic regression" = as.numeric(predict(cv_lasso, X_train, s = "lambda.min", type = "response")),
-  "LDA" = predict(lda_fit, X_train)$posterior[, "yes"],
-  "Random forest" = rf_fit$votes[, "yes"],
-  "MLP" = as.numeric(predict(mlp, X_train, verbose = 0)))
+#Calibration on the test set
 test_prob <- list("Lasso logistic regression" = lasso_prob, "LDA" = lda_prob,
                   "Random forest" = rf_prob, "MLP" = mlp_prob)
-        
-thresholds <- sapply(train_prob, youden_th, truth = train$default)
-cat("\n---Thresholds chosen on the training set---\n")
-print(thresholds)
-
-results_tuned <- do.call(rbind, lapply(names(test_prob), function(m){
-  pred <- ifelse(test_prob[[m]] >= thresholds[m], "yes", "no")
-  evaluate(pred, test_prob[[m]], test$default, paste0(m, " (t = ", thresholds[m], ")"))
-}))
-cat("\n--- Test-set performance (tuned thresholds) ---\n")
-print(results_tuned %>% mutate(across(where(is.numeric), ~ round(.x, 3))))
-
-#Calibration on the test set
 cal_df <- do.call(rbind, lapply(names(test_prob), function(m){
   data.frame(p = test_prob[[m]], y = y_test, Model = m) %>%
     mutate(bin = ntile(p, 10)) %>%
@@ -573,5 +547,22 @@ print(p_cal)
 ggsave("plots/calibration.png", p_cal, width = 7, height = 6, dpi = 200)
 saveRDS(cal_df, "outputs/calibration.rds")
 
-#Notes:
-#
+#Conclusions:
+# 1. Repayment status alone (test AUC 0.736) predicts default better than credit limit and demographics (0.629).
+# Demographics alone have AUC 0.553. All the LR tests have p < 2.2e^-16, and adding repayment status reduced deviance
+# by 3149 vs 554 for credit limit.
+# Two months late in September gives 10.3x the odds of default vs no consumption
+#2. The most recent month (pay_1) dominates every model, as we see the largest odd ratios, and largest LD1 rate (0.626) and RF importance
+# 130 vs at most 46 for any other variable.
+#3. Model Comparison: Test AUC lasso 0.773, LDA 0.773, RF 0.769, MLP 0.774. 
+# Little predictive value from RF and MLP
+# 4. Model assumptions: Equal covariance roughly holds (1.00-1.21), but normality doesn't hold
+# as bills skew (2.6-3.3 for 0/1 dummies). LDA performs as well as logistic, even with these issues.
+# Calibration:  Lasso kept 25 out of 48 coefficients
+# 5. At threshold 0.5, all models only catch 34-38% of defaulters, because only 22% end up defaulting.
+# A lower cost-based threshold would suit a lender better.
+# 6. Logistic regression is recommended, as it is just as accurate as the others
+# and interpretable due to its odds ratios, and much simpler than neural network (25 coefficients vs 1073 MLP parameters), and is stable.
+# 7. Limitations of the dataset: Only have a single 70/30 split, in one bank
+# There are undocumented repayment codes, and MLP results vary slightly between runs.
+# Using sex and marital status as predictors has ethical concerns
